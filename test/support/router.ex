@@ -1,4 +1,3 @@
-# The source of a router, which the tests read without compiling it.
 defmodule ExpertPhoenix.Test.Router do
   @moduledoc false
 

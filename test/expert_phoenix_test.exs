@@ -5,12 +5,39 @@ defmodule ExpertPhoenixTest do
 
   @routes [:get, :post, :match, :forward, :resources, :live]
 
+  describe "metadata" do
+    test "describes functions and macros that Phoenix defines" do
+      for %{mfa: {module, name, arity}} <- document().contexts do
+        Code.ensure_loaded!(module)
+
+        assert function_exported?(module, name, arity) or macro_exported?(module, name, arity),
+               "#{inspect(module)}.#{name}/#{arity} does not exist"
+      end
+    end
+
+    test "refers to docs that Phoenix has" do
+      docs =
+        for {_name, scope} <- document().scopes,
+            %{doc: {_module, _kind, _name, _arity} = doc} <- scope.entries,
+            uniq: true,
+            do: doc
+
+      documented =
+        for module <- docs |> Enum.map(&elem(&1, 0)) |> Enum.uniq(),
+            {:docs_v1, _, _, _, _, _, entries} = Code.fetch_docs(module),
+            {{kind, name, arity}, _, _, %{"en" => _doc}, _} <- entries,
+            do: {module, kind, name, arity}
+
+      assert docs -- documented == []
+    end
+  end
+
   describe "controllers" do
     test "complete the controllers under the alias of the scopes around the route" do
       source = """
       scope "/", ExpertPhoenix.Test do
         scope "/admin", Web.Admin do
-          get "/", Use|
+          get "/", Use|, :index
         end
       end
       """
@@ -20,34 +47,20 @@ defmodule ExpertPhoenixTest do
     end
 
     test "complete the controllers under the namespace of the router outside of a scope" do
-      source = ~s(get "/", PageCon|)
+      source = ~s(get "/", PageCon|, :index)
 
       assert ["ExpertPhoenix.Test.Web.PageController"] =
-               source
-               |> Request.build(
-                 call: {Phoenix.Router, :get},
-                 scope: :controllers,
-                 module: "ExpertPhoenix.Router"
-               )
-               |> ExpertPhoenix.complete()
-               |> labels()
+               source |> complete(:controllers, module: "ExpertPhoenix.Router") |> labels()
 
-      assert [] =
-               source
-               |> Request.build(
-                 call: {Phoenix.Router, :get},
-                 scope: :controllers,
-                 module: "Elsewhere.Router"
-               )
-               |> ExpertPhoenix.complete()
+      assert [] = complete(source, :controllers, module: "Elsewhere.Router")
     end
 
     test "complete the controllers with their full names outside of a scope" do
-      assert [admin, page] = complete(~s(get "/", ExpertPhoenix.Test.Web.|), :controllers)
+      assert [admin, page] = complete(~s(resources "/", ExpertPhoenix.Test.Web.|), :controllers)
       assert admin.label == "ExpertPhoenix.Test.Web.Admin.UserController"
       assert page.label == "ExpertPhoenix.Test.Web.PageController"
 
-      assert page.range == %{start: %{line: 1, character: 10}, end: %{line: 1, character: 33}}
+      assert page.range == %{start: %{line: 1, character: 16}, end: %{line: 1, character: 39}}
     end
 
     test "use the alias option of a scope, with or without a path, and drop outer aliases with alias: false" do
@@ -62,7 +75,7 @@ defmodule ExpertPhoenixTest do
       source = """
       scope "/", ExpertPhoenix.Test.Web do
         scope "/other", alias: false do
-          get "/", ExpertPhoenix.Test.Web.Pa|
+          get "/", ExpertPhoenix.Test.Web.Pa|, :index
         end
       end
       """
@@ -72,7 +85,7 @@ defmodule ExpertPhoenixTest do
 
       source = """
       scope alias: ExpertPhoenix.Test.Web do
-        get "/", Pa|
+        get "/", Pa|, :index
       end
       """
 
@@ -316,7 +329,7 @@ defmodule ExpertPhoenixTest do
     end
   end
 
-  @router Path.expand("fixtures/router.ex", __DIR__)
+  @router Path.expand("support/router.ex", __DIR__)
 
   defp references(entity, calls \\ calls()) do
     lines = @router |> File.read!() |> String.split("\n")
@@ -349,10 +362,12 @@ defmodule ExpertPhoenixTest do
     Enum.sort(calls)
   end
 
-  defp complete(source, scope), do: source |> request(scope) |> ExpertPhoenix.complete()
-  defp resolve(source, scope), do: source |> request(scope) |> ExpertPhoenix.resolve()
+  defp complete(source, scope, opts \\ []),
+    do: source |> request(scope, opts) |> ExpertPhoenix.complete()
 
-  defp request(source, scope) do
+  defp resolve(source, scope), do: source |> request(scope, []) |> ExpertPhoenix.resolve()
+
+  defp request(source, scope, opts) do
     route =
       source
       |> Request.build()
@@ -363,8 +378,18 @@ defmodule ExpertPhoenixTest do
       end)
 
     router = if route == :live, do: Phoenix.LiveView.Router, else: Phoenix.Router
-    Request.build(source, call: {router, route}, scope: scope)
+    request = Request.build(source, [call: {router, route}, scope: scope] ++ opts)
+
+    # Expert only calls the handlers in calls that match a context.
+    assert Enum.any?(
+             document().contexts,
+             &(&1.mfa == request.call.target and &1.scope == scope)
+           )
+
+    request
   end
+
+  defp document, do: ExpertPhoenix.Metadata.document()
 
   defp labels(items), do: Enum.map(items, & &1.label)
 

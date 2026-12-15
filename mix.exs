@@ -7,8 +7,10 @@ defmodule ExpertPhoenix.MixProject do
       version: "0.1.0",
       elixir: "~> 1.16",
       elixirc_paths: elixirc_paths(Mix.env()),
-      test_ignore_filters: [&String.starts_with?(&1, "test/fixtures/")],
-      deps: []
+      deps: [
+        {:phoenix, "~> 1.8", only: :test},
+        {:phoenix_live_view, "~> 1.1", only: :test}
+      ]
     ]
   end
 
