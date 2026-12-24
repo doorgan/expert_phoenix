@@ -7,7 +7,8 @@ reads from your compiled dependencies.
 > [!IMPORTANT]
 >
 > ExpertPhoenix needs a version of Expert with semantic metadata, which is not
-> released yet. See [expert-lsp/expert#931](https://github.com/expert-lsp/expert/pull/931).
+> released yet. Use a [nightly build](https://github.com/expert-lsp/expert#nightly-builds)
+> until then.
 
 ## Installation
 
