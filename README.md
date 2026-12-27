@@ -61,6 +61,24 @@ Modules complete relative to the scopes around the route. `|` is the cursor.
 Expert matches calls by their number of arguments, so the controllers of `get`
 and the other verbs complete once the route has an action.
 
+### Verified routes
+
+Paths complete, hover and resolve in `~p` sigils, with the routes of the routers
+in your project. In templates, this needs
+[ExpertHeex](https://github.com/doorgan/expert_heex).
+
+| Code | Completions |
+|---|---|
+| `~p"/admin/\|"` | `/admin/users`, `/admin/users/:id` |
+| `~p"/admin/users/\|"` | `/admin/users/:id`, inserted as `/admin/users/#{id}` |
+
+Hover on `~p"/admin/users/#{user}"` shows the routes of the path, such as
+`GET /admin/users/:id MyAppWeb.Admin.UserController.show/2`, and the documentation
+of the action. Go to definition opens the action or the LiveView of the `GET`
+route.
+
+The `:path_prefixes` option and the paths of static files are not supported.
+
 ### Actions
 
 Hover and go to definition work on the actions of a route. In the router above,

@@ -37,3 +37,16 @@ defmodule ExpertPhoenix.Test.Web.HealthPlug do
   def init(options), do: options
   def call(conn, _options), do: conn
 end
+
+defmodule ExpertPhoenix.Test.SiteRouter do
+  @moduledoc false
+
+  use Phoenix.Router
+
+  get "/pages/:id/comments/:comment_id", ExpertPhoenix.Test.Web.PageController, :show
+  get "/files/*path", ExpertPhoenix.Test.Web.PageController, :show
+  get "/sites/new", ExpertPhoenix.Test.Web.PageController, :index
+  post("/sites/:id", ExpertPhoenix.Test.Web.PageController, :index)
+  get "/sites/:id", ExpertPhoenix.Test.Web.PageController, :show
+  get "/people/by-:name", ExpertPhoenix.Test.Web.PageController, :show
+end

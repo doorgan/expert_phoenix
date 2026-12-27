@@ -93,6 +93,92 @@ defmodule ExpertPhoenixTest do
     end
   end
 
+  describe "paths" do
+    test "complete the paths of the routes over the typed segment" do
+      assert [page, comments] = complete_path(~S[~p"/pa|"])
+
+      assert %{label: "/pages/:id", detail: "GET ExpertPhoenix.Test.Web.PageController"} = page
+      assert page.filter_text == "pages/:id"
+      assert page.snippet == ~S"pages/#{${1:id}}"
+      assert page.range == %{start: %{line: 1, character: 5}, end: %{line: 1, character: 7}}
+
+      assert comments.snippet == ~S"pages/#{${1:id}}/comments/#{${2:comment_id}}"
+    end
+
+    test "complete the segments after an interpolation" do
+      assert [%{label: "/pages/:id/comments/:comment_id"} = item] =
+               complete_path(~S[~p"/pages/#{Map.get(%{id: 1}, :id)}/|"])
+
+      assert item.snippet == ~S"comments/#{${1:comment_id}}"
+    end
+
+    test "interpolate the segments of a glob" do
+      assert [%{label: "/files/*path", snippet: ~S"files/#{${1:path}}"}] =
+               complete_path(~S[~p"/fi|"])
+    end
+
+    test "name the LiveView and every verb of a path" do
+      assert [%{detail: "GET ExpertPhoenix.Test.Web.DashboardLive"}] =
+               complete_path(~S[~p"/dash|"])
+
+      assert [%{label: "/plain/users/:id", detail: detail} | _] =
+               complete_path(~S[~p"/plain/users/|"])
+
+      assert detail == "GET, PATCH, PUT, DELETE ExpertPhoenix.Test.Web.Admin.UserController"
+    end
+
+    test "resolve to the action of the first route that matches, in the range of the sigil" do
+      assert %{entity: entity, range: range} =
+               resolve_path(~S[link(~p"/pa|ges/#{page}?#{query}")])
+
+      assert entity == %{
+               kind: :function,
+               module: ExpertPhoenix.Test.Web.PageController,
+               name: :show,
+               arity: 2
+             }
+
+      assert range == %{start: %{line: 1, character: 6}, end: %{line: 1, character: 33}}
+
+      assert %{entity: %{name: :index}} = resolve_path(~S[~p"/sites/n|ew"])
+      assert %{entity: %{name: :show}} = resolve_path(~S[~p"/files/a/b|"])
+      assert %{entity: %{name: :show}} = resolve_path(~S[~p"/people/by-#{name}|"])
+    end
+
+    test "resolve to the GET route when the path has other verbs" do
+      assert %{entity: %{name: :show}} = resolve_path(~S[~p"/sites/|1"])
+    end
+
+    test "resolve to a LiveView" do
+      assert %{entity: %{kind: :module, module: ExpertPhoenix.Test.Web.DashboardLive}} =
+               resolve_path(~S[~p"/dash|board"])
+    end
+
+    test "hover shows the routes of the path" do
+      assert %{contents: contents, range: %{start: %{character: 1}}} =
+               ~S[~p"/sites/|1#top"] |> path_request() |> ExpertPhoenix.hover()
+
+      assert contents == """
+             ```
+             POST /sites/:id ExpertPhoenix.Test.Web.PageController.index/2
+             GET /sites/:id ExpertPhoenix.Test.Web.PageController.show/2
+             ```\
+             """
+    end
+
+    test "have no hover or entity when no route matches" do
+      for source <- [~S[~p"/no|thing"], ~S[~p"/#{page}/|new"]] do
+        assert ExpertPhoenix.hover(path_request(source)) == nil
+        assert resolve_path(source) == nil
+      end
+    end
+
+    test "do not complete a static segment with an interpolation, or a query" do
+      assert [] = complete_path(~S[~p"/#{page}/|"])
+      assert [] = complete_path(~S[~p"/pages?|"])
+    end
+  end
+
   describe "actions" do
     test "complete the actions of the controller of the route over the typed atom" do
       source = """
@@ -383,11 +469,20 @@ defmodule ExpertPhoenixTest do
     # Expert only calls the handlers in calls that match a context.
     assert Enum.any?(
              document().contexts,
-             &(&1.mfa == request.call.target and &1.scope == scope)
+             &(&1[:mfa] == request.call.target and &1.scope == scope)
            )
 
     request
   end
+
+  defp complete_path(source) do
+    assert %{items: items, mode: :override} = source |> path_request() |> ExpertPhoenix.complete()
+    items
+  end
+
+  defp resolve_path(source), do: source |> path_request() |> ExpertPhoenix.resolve()
+
+  defp path_request(source), do: Request.build(source, scope: :paths, sigil: "p")
 
   defp document, do: ExpertPhoenix.Metadata.document()
 

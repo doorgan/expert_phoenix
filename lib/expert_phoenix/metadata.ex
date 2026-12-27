@@ -22,6 +22,10 @@ defmodule ExpertPhoenix.Metadata do
       scopes: %{
         controllers: %{entries: [], data: handler},
         actions: %{entries: [], data: handler},
+        paths: %{
+          entries: [],
+          data: handler ++ [expert: %{facets: %{hover: [{ExpertPhoenix, :hover, 1}]}}]
+        },
         plugs: %{entries: [], data: handler},
         live_views: %{entries: [], data: handler},
         resources_options: %{
@@ -54,10 +58,13 @@ defmodule ExpertPhoenix.Metadata do
           do: {Phoenix.Router, verb, [3, 4], [{1, :controllers}, {2, :actions}]}
         )
 
-    for {router, route, arities, arguments} <- routes,
-        arity <- arities,
-        {index, scope} <- arguments,
-        do: %{mfa: {router, route, arity}, argument: index, scope: scope}
+    arguments =
+      for {router, route, arities, arguments} <- routes,
+          arity <- arities,
+          {index, scope} <- arguments,
+          do: %{mfa: {router, route, arity}, argument: index, scope: scope}
+
+    [%{sigil: "p", scope: :paths} | arguments]
   end
 
   defp keyword(name, doc, value_scope) do

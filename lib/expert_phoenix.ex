@@ -24,6 +24,36 @@ defmodule ExpertPhoenix do
       :plugs -> module_items(request, &plug?/1, "Plug")
       :live_views -> module_items(request, &live_view?/1, "Phoenix LiveView")
       :actions -> action_items(request)
+      :paths -> %{items: path_items(request), mode: :override}
+    end
+  end
+
+  def hover(request) do
+    with [_ | _] = routes <- path_routes(request) do
+      lines =
+        for route <- routes do
+          target =
+            case route_entity(route) do
+              %{module: module, name: action} -> Exception.format_mfa(module, action, 2)
+              %{module: module} -> inspect(module)
+            end
+
+          "#{verb(route)} #{route.path} #{target}\n"
+        end
+
+      %{contents: "```\n#{lines}```", range: request.sigil.range}
+    else
+      [] -> nil
+    end
+  end
+
+  # A link uses the `GET` route of its path. The hover lists the other verbs.
+  def resolve(%{semantic: %{scope: :paths}} = request) do
+    with [first | _] = routes <- path_routes(request) do
+      route = Enum.find(routes, first, &(&1.verb == :get))
+      %{entity: route_entity(route), range: request.sigil.range}
+    else
+      [] -> nil
     end
   end
 
@@ -239,6 +269,108 @@ defmodule ExpertPhoenix do
       end
     else
       _ -> []
+    end
+  end
+
+  # `~p"/users/#{user}/ed|"` is matched with the routes segment by segment, and the
+  # items replace the last segment, so the interpolations before it stay.
+  defp path_items(request) do
+    typed_path = sigil_path(request, request.position)
+    segments = String.split(typed_path, "/")
+    typed = List.last(segments)
+
+    for false <- [String.contains?(typed_path, ["?", "#"]) or String.contains?(typed, ":")],
+        {path, [route | _] = routes} <- routes() |> Enum.group_by(& &1.path) |> Enum.sort(),
+        rest = path |> String.split("/") |> remaining(segments),
+        rest not in [nil, typed] do
+      %{
+        label: path,
+        kind: :reference,
+        detail: "#{Enum.map_join(routes, ", ", &verb/1)} #{inspect(route_entity(route).module)}",
+        filter_text: rest,
+        snippet: interpolate(rest),
+        range: typed_range(request, typed)
+      }
+    end
+  end
+
+  # Phoenix uses the first route that matches a path.
+  defp path_routes(%{sigil: %{content: %{end: stop}}} = request) do
+    [path | _query] = request |> sigil_path(stop) |> String.split(["?", "#"])
+    routes = routes()
+
+    case Enum.find(routes, &matches_path?(&1.path, path)) do
+      %{path: path} -> Enum.filter(routes, &(&1.path == path))
+      nil -> []
+    end
+  end
+
+  # The text of the sigil before `stop`, with `:` for each interpolation.
+  defp sigil_path(%{sigil: %{content: %{start: start}}} = request, stop) do
+    text = line_prefix(%{request | position: stop})
+    path = text |> String.to_charlist() |> Enum.drop(start.character - 1)
+
+    case Code.string_to_quoted(~s("#{path}")) do
+      {:ok, path} when is_binary(path) -> path
+      {:ok, {:<<>>, _meta, parts}} -> Enum.map_join(parts, &if(is_binary(&1), do: &1, else: ":"))
+    end
+  end
+
+  defp remaining([segment | _] = rest, [typed]),
+    do: if(String.starts_with?(segment, typed), do: Enum.join(rest, "/"))
+
+  defp remaining([segment | rest], [typed | segments]),
+    do: if(matches_path?(segment, typed), do: remaining(rest, segments))
+
+  defp remaining([], _segments), do: nil
+
+  defp matches_path?(route, path) do
+    pattern =
+      route
+      |> String.trim_trailing("/")
+      |> split_parameters()
+      |> Enum.map_join(fn
+        ":" <> _name -> "[^/]+"
+        "*" <> _name -> ".+"
+        text -> Regex.escape(text)
+      end)
+
+    String.trim_trailing(path, "/") =~ ~r/^#{pattern}$/
+  end
+
+  defp split_parameters(path), do: String.split(path, ~r/[:*]\w+/, include_captures: true)
+
+  defp interpolate(path) do
+    path
+    |> split_parameters()
+    |> Enum.map_reduce(1, fn
+      <<sigil, name::binary>>, index when sigil in ~c":*" and name != "" ->
+        {"\#{${#{index}:#{name}}}", index + 1}
+
+      text, index ->
+        {text, index}
+    end)
+    |> elem(0)
+    |> Enum.join()
+  end
+
+  defp routes do
+    for {app, _description, _version} <- Application.loaded_applications(),
+        :phoenix in (Application.spec(app, :applications) || []),
+        router <- Application.spec(app, :modules),
+        Code.ensure_loaded?(router) and function_exported?(router, :__verify_route__, 1),
+        route <- router.__routes__(),
+        do: route
+  end
+
+  defp verb(%{verb: verb}), do: verb |> Atom.to_string() |> String.upcase()
+
+  defp route_entity(%{plug: plug, plug_opts: action, metadata: metadata}) do
+    if controller?(plug) and is_atom(action) and function_exported?(plug, action, 2) do
+      %{kind: :function, module: plug, name: action, arity: 2}
+    else
+      {module, _function, _arity} = Map.get(metadata, :mfa, {plug, :init, 1})
+      %{kind: :module, module: module}
     end
   end
 
