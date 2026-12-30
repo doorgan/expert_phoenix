@@ -47,14 +47,9 @@ defmodule ExpertPhoenix do
     end
   end
 
-  # A link uses the `GET` route of its path. The hover lists the other verbs.
   def resolve(%{semantic: %{scope: :paths}} = request) do
-    with [first | _] = routes <- path_routes(request) do
-      route = Enum.find(routes, first, &(&1.verb == :get))
-      %{entity: route_entity(route), range: request.sigil.range}
-    else
-      [] -> nil
-    end
+    entity = request |> path_routes() |> link_entity()
+    if entity, do: %{entity: entity, range: request.sigil.range}
   end
 
   def resolve(%{semantic: %{scope: :actions}, identifier: identifier} = request)
@@ -79,13 +74,82 @@ defmodule ExpertPhoenix do
 
   def resolve(_request), do: nil
 
-  def references(%{entity: entity, files: files}) do
+  def references(%{entity: entity, files: files}),
+    do: route_references(files, entity) ++ path_references(files, entity)
+
+  defp route_references(files, entity) do
     for %{path: path, calls: calls} <- files,
         {:ok, source} <- [File.read(path)],
         {:ok, ast} <- [parse(source, path)],
         targets = Map.new(calls, &{{&1.position.line, &1.position.character}, &1.target}),
-        range <- route_references(ast, targets, entity),
+        range <- router_ranges(ast, targets, entity),
         do: %{path: path, range: range}
+  end
+
+  defp path_references(files, entity) do
+    if routed?(entity) do
+      patterns = route_patterns()
+
+      for %{path: path, source: _source} = file <- files,
+          {text, start} <- templates(file),
+          {sigil_path, range} <- sigil_paths(text, start),
+          patterns |> path_routes(sigil_path) |> link_entity() == entity,
+          do: %{path: path, range: range}
+    else
+      []
+    end
+  end
+
+  defp routed?(%{kind: :function, module: module, arity: 2}), do: controller?(module)
+  defp routed?(%{kind: :module, module: module}), do: plug?(module) or live_view?(module)
+  defp routed?(_entity), do: false
+
+  defp templates(%{language_id: "elixir" <> _script, source: source, sigils: sigils}) do
+    lines = String.split(source, "\n")
+    for %{range: range} <- sigils, do: {slice(lines, range), range.start}
+  end
+
+  defp templates(%{source: source}), do: [{source, %{line: 1, character: 1}}]
+
+  defp slice(lines, %{start: start, end: stop}) do
+    lines = Enum.slice(lines, (start.line - 1)..(stop.line - 1))
+    {last, _rest} = lines |> List.last() |> split_at(stop.character - 1)
+    [first | rest] = List.replace_at(lines, -1, last)
+    {_before, first} = split_at(first, start.character - 1)
+    Enum.join([first | rest], "\n")
+  end
+
+  # The paths of the `~p` sigils in the text, outside of template comments.
+  defp sigil_paths(text, start) do
+    for [{offset, 3}] <- Regex.scan(~r/<%!--.*?--%>|~p["'(\[{<|\/]/s, text, return: :index),
+        rest = binary_part(text, offset, byte_size(text) - offset),
+        {parts, length} <- [parse_sigil(rest)] do
+      from = advance(start, binary_part(text, 0, offset))
+      to = advance(from, binary_part(rest, 0, length))
+      {join_parts(parts), %{start: from, end: to}}
+    end
+  end
+
+  # An interpolation can have the closing delimiter too, so the sigil ends at the
+  # first one that makes it valid code.
+  defp parse_sigil(<<"~p", opening, _rest::binary>> = text) do
+    closing = Map.get(%{?( => ")", ?[ => "]", ?{ => "}", ?< => ">"}, opening, <<opening>>)
+
+    text
+    |> :binary.matches(closing, scope: {3, byte_size(text) - 3})
+    |> Enum.find_value(fn {offset, 1} ->
+      case Code.string_to_quoted(binary_part(text, 0, offset + 1), emit_warnings: false) do
+        {:ok, {:sigil_p, _meta, [{:<<>>, _, parts}, _modifiers]}} -> {parts, offset + 1}
+        _error -> nil
+      end
+    end)
+  end
+
+  defp advance(%{line: line, character: character}, text) do
+    case String.split(text, "\n") do
+      [text] -> %{line: line, character: character + columns(text)}
+      [_ | rest] -> %{line: line + length(rest), character: columns(List.last(rest)) + 1}
+    end
   end
 
   defp parse(source, path) do
@@ -96,7 +160,7 @@ defmodule ExpertPhoenix do
     )
   end
 
-  defp route_references(ast, targets, entity) do
+  defp router_ranges(ast, targets, entity) do
     ast
     |> walk(%{scope: nil, aliases: %{}, targets: targets}, entity, [])
     |> Enum.reverse()
@@ -294,16 +358,26 @@ defmodule ExpertPhoenix do
     end
   end
 
-  # Phoenix uses the first route that matches a path.
-  defp path_routes(%{sigil: %{content: %{end: stop}}} = request) do
-    [path | _query] = request |> sigil_path(stop) |> String.split(["?", "#"])
-    routes = routes()
+  defp path_routes(%{sigil: %{content: %{end: stop}}} = request),
+    do: path_routes(route_patterns(), sigil_path(request, stop))
 
-    case Enum.find(routes, &matches_path?(&1.path, path)) do
-      %{path: path} -> Enum.filter(routes, &(&1.path == path))
+  # Phoenix uses the first route that matches a path.
+  defp path_routes(patterns, path) do
+    [path | _query] = String.split(path, ["?", "#"])
+
+    case Enum.find(patterns, fn {pattern, _route} -> matches_path?(pattern, path) end) do
+      {_pattern, %{path: path}} -> for {_pattern, %{path: ^path} = route} <- patterns, do: route
       nil -> []
     end
   end
+
+  # A link uses the `GET` route of its path.
+  defp link_entity([]), do: nil
+
+  defp link_entity([first | _] = routes),
+    do: routes |> Enum.find(first, &(&1.verb == :get)) |> route_entity()
+
+  defp route_patterns, do: for(route <- routes(), do: {pattern(route.path), route})
 
   # The text of the sigil before `stop`, with `:` for each interpolation.
   defp sigil_path(%{sigil: %{content: %{start: start}}} = request, stop) do
@@ -312,19 +386,23 @@ defmodule ExpertPhoenix do
 
     case Code.string_to_quoted(~s("#{path}")) do
       {:ok, path} when is_binary(path) -> path
-      {:ok, {:<<>>, _meta, parts}} -> Enum.map_join(parts, &if(is_binary(&1), do: &1, else: ":"))
+      {:ok, {:<<>>, _meta, parts}} -> join_parts(parts)
     end
   end
+
+  defp join_parts(parts), do: Enum.map_join(parts, &if(is_binary(&1), do: &1, else: ":"))
 
   defp remaining([segment | _] = rest, [typed]),
     do: if(String.starts_with?(segment, typed), do: Enum.join(rest, "/"))
 
   defp remaining([segment | rest], [typed | segments]),
-    do: if(matches_path?(segment, typed), do: remaining(rest, segments))
+    do: if(matches_path?(pattern(segment), typed), do: remaining(rest, segments))
 
   defp remaining([], _segments), do: nil
 
-  defp matches_path?(route, path) do
+  defp matches_path?(pattern, path), do: String.trim_trailing(path, "/") =~ pattern
+
+  defp pattern(route) do
     pattern =
       route
       |> String.trim_trailing("/")
@@ -335,7 +413,7 @@ defmodule ExpertPhoenix do
         text -> Regex.escape(text)
       end)
 
-    String.trim_trailing(path, "/") =~ ~r/^#{pattern}$/
+    ~r/^#{pattern}$/
   end
 
   defp split_parameters(path), do: String.split(path, ~r/[:*]\w+/, include_captures: true)
@@ -364,6 +442,10 @@ defmodule ExpertPhoenix do
   end
 
   defp verb(%{verb: verb}), do: verb |> Atom.to_string() |> String.upcase()
+
+  # The routes of LiveView 0.20 have no `:mfa`.
+  defp route_entity(%{metadata: %{phoenix_live_view: {live_view, _action, _opts, _session}}}),
+    do: %{kind: :module, module: live_view}
 
   defp route_entity(%{plug: plug, plug_opts: action, metadata: metadata}) do
     if controller?(plug) and is_atom(action) and function_exported?(plug, action, 2) do

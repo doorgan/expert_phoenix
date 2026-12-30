@@ -406,6 +406,49 @@ defmodule ExpertPhoenixTest do
       assert String.slice(line, range.start.character - 1, length) == "PageController"
     end
 
+    test "lists the paths of an action in the code and templates of the files" do
+      show = %{
+        kind: :function,
+        module: ExpertPhoenix.Test.Web.PageController,
+        name: :show,
+        arity: 2
+      }
+
+      assert path_references(show, ~S"""
+             def path(site), do: |~p"/sites/#{site}?#{%{tab: "é"}}"|
+             def new, do: |~p"/sites/new"|
+             """) == [~S(~p"/sites/#{site}?#{%{tab: "é"}}")]
+
+      assert path_references(show, ~S"""
+             |~H'''
+             é <a href={~p"/sites/#{@site["id"]}"}>Site</a>
+             <%!-- <a href={~p"/sites/1"}>Site</a> --%>
+             <a href={~p[/files/a/b]}>File</a>
+             '''|
+             """) == [~S(~p"/sites/#{@site["id"]}"), "~p[/files/a/b]"]
+
+      template = ~S(<a href="/sites/1"></a><a href={~p"/sites/1"}></a>)
+      assert path_references(show, template, "phoenix-heex") == [~S(~p"/sites/1")]
+    end
+
+    test "lists the paths of a LiveView" do
+      live_view = %{kind: :module, module: ExpertPhoenix.Test.Web.DashboardLive}
+      assert path_references(live_view, ~S(|~p"/dashboard"|)) == [~S(~p"/dashboard")]
+      assert path_references(live_view, ~S(|~p"/live"|)) == [~S(~p"/live")]
+    end
+
+    test "lists a path with several verbs for its GET action only" do
+      index = %{
+        kind: :function,
+        module: ExpertPhoenix.Test.Web.PageController,
+        name: :index,
+        arity: 2
+      }
+
+      assert path_references(index, ~S(|~p"/sites/1"|)) == []
+      assert path_references(index, ~S(|~p"/sites/new"|)) == [~S(~p"/sites/new")]
+    end
+
     test "reads only the calls of the request" do
       entity = %{kind: :module, module: ExpertPhoenix.Test.Web.PageController}
       [first | _calls] = calls()
@@ -426,6 +469,37 @@ defmodule ExpertPhoenixTest do
       length = range.end.character - range.start.character
       {String.trim(line), String.slice(line, range.start.character - 1, length)}
     end
+  end
+
+  # The sigils of the source are between `|`.
+  defp path_references(entity, source, language_id \\ "elixir") do
+    parts = String.split(source, "|")
+    source = Enum.join(parts)
+
+    {sigils, _before} =
+      parts
+      |> Enum.with_index()
+      |> Enum.flat_map_reduce("", fn {part, index}, before ->
+        sigil = %{range: %{start: position(before), end: position(before <> part)}}
+        {if(rem(index, 2) == 1, do: [sigil], else: []), before <> part}
+      end)
+
+    file = %{path: "source", language_id: language_id, source: source, sigils: sigils}
+
+    for %{path: "source", range: range} <-
+          ExpertPhoenix.references(%{entity: entity, files: [file]}) do
+      length = range.end.character - range.start.character
+
+      source
+      |> String.split("\n")
+      |> Enum.at(range.start.line - 1)
+      |> String.slice(range.start.character - 1, length)
+    end
+  end
+
+  defp position(before) do
+    lines = String.split(before, "\n")
+    %{line: length(lines), character: String.length(List.last(lines)) + 1}
   end
 
   defp calls do

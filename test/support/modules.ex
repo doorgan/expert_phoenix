@@ -49,4 +49,9 @@ defmodule ExpertPhoenix.Test.SiteRouter do
   post("/sites/:id", ExpertPhoenix.Test.Web.PageController, :index)
   get "/sites/:id", ExpertPhoenix.Test.Web.PageController, :show
   get "/people/by-:name", ExpertPhoenix.Test.Web.PageController, :show
+
+  # The route of `live "/live"` in LiveView 0.20.
+  get("/live", Phoenix.LiveView.Plug, :index,
+    metadata: %{phoenix_live_view: {ExpertPhoenix.Test.Web.DashboardLive, :index, [], %{}}}
+  )
 end

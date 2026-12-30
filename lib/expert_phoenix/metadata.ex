@@ -2,6 +2,7 @@ defmodule ExpertPhoenix.Metadata do
   @moduledoc false
 
   @verbs [:get, :post, :put, :patch, :delete, :options, :head, :connect, :trace]
+  @template_languages ["phoenix-heex", "heex", "eex", "eelixir", "html-eex"]
   @actions [:index, :edit, :new, :show, :create, :update, :delete]
 
   def document do
@@ -26,6 +27,7 @@ defmodule ExpertPhoenix.Metadata do
           entries: [],
           data: handler ++ [expert: %{facets: %{hover: [{ExpertPhoenix, :hover, 1}]}}]
         },
+        templates: %{entries: []},
         plugs: %{entries: [], data: handler},
         live_views: %{entries: [], data: handler},
         resources_options: %{
@@ -64,7 +66,9 @@ defmodule ExpertPhoenix.Metadata do
           {index, scope} <- arguments,
           do: %{mfa: {router, route, arity}, argument: index, scope: scope}
 
-    [%{sigil: "p", scope: :paths} | arguments]
+    templates = Enum.map(@template_languages, &%{language_id: &1, scope: :templates})
+
+    [%{sigil: "p", scope: :paths}, %{sigil: "H", scope: :templates}] ++ templates ++ arguments
   end
 
   defp keyword(name, doc, value_scope) do

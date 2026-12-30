@@ -91,6 +91,10 @@ references of an action include the routes that name it, such as the `get` route
 for `MyAppWeb.PageController.index/2`. The actions that `resources` generates are
 not included.
 
+The references of an action or LiveView also include the `~p` paths of its `GET`
+route, in code and in templates. For example, the references of
+`MyAppWeb.Admin.UserController.show/2` include `~p"/admin/users/#{user}"`.
+
 ## License
 
 ExpertPhoenix is released under the Apache License 2.0. See [LICENSE](LICENSE).
